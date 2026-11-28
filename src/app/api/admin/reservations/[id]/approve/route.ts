@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { z } from "zod";
 import { env } from "@/lib/env";
+import { stayConfirmedPayAtHotelEmail } from "@/lib/email-templates";
+import { errorMessage } from "@/lib/pms-server";
 import {
   sendGuestEmail,
   sendHotelWhatsAppAlert,
@@ -12,9 +14,14 @@ import {
 
 export const runtime = "nodejs";
 
+// The total is calculated on the server from rate plans, GST slabs and these overrides.
 const schema = z.object({
-  totalAmount: z.number().positive(),
-  pricingBreakdown: z.record(z.string(), z.unknown()).optional(),
+  paymentOption: z.enum(["FULL", "ADVANCE", "PAY_AT_HOTEL"]).optional(),
+  rateOverride: z.number().positive().max(1000000).nullable().optional(),
+  discount: z.number().min(0).max(10000000).default(0),
+  addOns: z.number().min(0).max(10000000).default(0),
+  addOnTaxPercent: z.number().min(0).max(28).default(18),
+  addOnLabel: z.string().max(120).optional(),
   frontDeskNotes: z.string().max(2000).optional(),
 });
 
@@ -61,6 +68,8 @@ function approvalEmail(input: {
   adults: number;
   children: number;
   amount: number;
+  dueNow: number;
+  paymentOption: string;
   currency: string;
   deadline: string;
   paymentUrl: string;
@@ -162,13 +171,15 @@ function approvalEmail(input: {
                 <div style="height:1px;background:#e8dfcf;margin:19px 0;"></div>
 
                 <div style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:1px;color:#8a8e85;">
-                  TOTAL AMOUNT PAYABLE
+                  ${input.paymentOption === "ADVANCE" ? "ADVANCE PAYABLE NOW" : "TOTAL AMOUNT PAYABLE"}
                 </div>
                 <div style="font-size:32px;color:#9a7945;margin-top:7px;">
-                  ${e(amount)}
+                  ${e(money(input.dueNow, input.currency))}
                 </div>
                 <p style="font-family:Arial,sans-serif;font-size:12px;color:#7a817b;margin:7px 0 0;">
-                  Full payment required to confirm your reservation.
+                  ${input.paymentOption === "ADVANCE"
+                    ? `Total stay amount ${e(amount)} incl. GST. Pay the advance to confirm; the balance of ${e(money(input.amount - input.dueNow, input.currency))} is payable at the hotel.`
+                    : `Total incl. GST. Full payment confirms your reservation.`}
                 </p>
               </div>
             </td>
@@ -253,123 +264,82 @@ export async function POST(
       );
     }
 
-    // 2. Validate the approved pricing.
+    // 2. Validate the approval inputs.
     const input = schema.parse(await request.json());
     const { id } = await params;
     const db = createAdminClient();
 
-    // 3. Approve the reservation and establish the payment hold.
-    const { data, error } = await db.rpc(
-      "approve_reservation_detailed",
-      {
-        p_reservation_id: id,
-        p_total_amount: input.totalAmount,
-        p_actor: user.id,
-        p_pricing_breakdown: input.pricingBreakdown || {},
-        p_front_desk_notes: input.frontDeskNotes || null,
-      }
-    );
-
+    // 3. Price on the server, approve and (for online options) open the 24-hour payment hold.
+    const { data, error } = await db.rpc("approve_reservation_v2", {
+      p_reservation_id: id,
+      p_actor: user.id,
+      p_payment_option: input.paymentOption ?? null,
+      p_rate_override: input.rateOverride ?? null,
+      p_discount: input.discount,
+      p_addons: input.addOns,
+      p_addon_tax_percent: input.addOnTaxPercent,
+      p_addon_label: input.addOnLabel || null,
+      p_notes: input.frontDeskNotes || null,
+    });
     if (error) throw error;
 
     // 4. Fetch the saved reservation after approval.
     const { data: reservation, error: reservationError } = await db
       .from("reservations")
-      .select(`
-        id,
-        booking_reference,
-        check_in,
-        check_out,
-        room_quantity,
-        adults,
-        children,
-        total_amount,
-        currency,
-        payment_expires_at,
-        pricing_breakdown,
-        guests(full_name,email,phone),
-        room_types(name)
-      `)
+      .select(`id,booking_reference,status,payment_option,check_in,check_out,room_quantity,adults,children,total_amount,amount_due_now,currency,payment_expires_at,pricing_breakdown,guests(full_name,email,phone),room_types(name)`)
       .eq("id", id)
       .single();
 
     if (reservationError || !reservation) {
-      console.error("AURELIA_APPROVAL_RESERVATION_FETCH_FAILED", {
-        id,
-        error: reservationError,
-      });
-
-      return NextResponse.json({
-        ok: true,
-        ...data,
-        notification: "Reservation approved, but email details could not be loaded.",
-      });
+      console.error("AURELIA_APPROVAL_RESERVATION_FETCH_FAILED", { id, error: reservationError });
+      return NextResponse.json({ ok: true, ...data, notification: "Reservation approved, but email details could not be loaded." });
     }
 
-    const row = reservation as unknown as Reservation;
-    const guest = Array.isArray(row.guests)
-      ? row.guests[0]
-      : row.guests;
-    const room = Array.isArray(row.room_types)
-      ? row.room_types[0]
-      : row.room_types;
+    const row = reservation as unknown as Reservation & { status: string; payment_option: string; amount_due_now: number | string | null };
+    const guest = Array.isArray(row.guests) ? row.guests[0] : row.guests;
+    const room = Array.isArray(row.room_types) ? row.room_types[0] : row.room_types;
+    const deliverable = guest?.email && !guest.email.endsWith("@no-email.invalid");
 
-    // 5. Send the premium payment email.
+    // 5. Guest email: payment link (full/advance) or confirmation (pay at hotel).
     let emailSent = false;
-
-    if (guest?.email && row.payment_expires_at) {
-      const paymentUrl = new URL("/pay", env.siteUrl);
-      paymentUrl.searchParams.set("reference", row.booking_reference);
-      paymentUrl.searchParams.set("email", guest.email);
-
-      const deadline = new Date(row.payment_expires_at).toLocaleString(
-        "en-IN",
-        {
-          dateStyle: "medium",
-          timeStyle: "short",
-          timeZone: "Asia/Kolkata",
-        }
-      );
-
-      try {
+    try {
+      if (deliverable && row.status === "AWAITING_PAYMENT" && row.payment_expires_at) {
+        const paymentUrl = new URL("/pay", env.siteUrl);
+        paymentUrl.searchParams.set("reference", row.booking_reference);
+        paymentUrl.searchParams.set("email", guest!.email!);
+        const deadline = new Date(row.payment_expires_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
         const emailResult = await sendGuestEmail(
-          guest.email,
-          "Your Aurelia stay is approved — complete your payment",
+          guest!.email!,
+          row.payment_option === "ADVANCE" ? "Your Aurelia stay is approved: pay the advance to confirm" : "Your Aurelia stay is approved: complete your payment",
           approvalEmail({
-            guestName: guest.full_name || "Guest",
-            reference: row.booking_reference,
-            checkIn: row.check_in,
-            checkOut: row.check_out,
-            roomName: room?.name || "Selected room category",
-            rooms: row.room_quantity,
-            adults: row.adults,
-            children: row.children,
-            amount: Number(row.total_amount),
-            currency: row.currency || "INR",
-            deadline,
-            paymentUrl: paymentUrl.toString(),
+            guestName: guest!.full_name || "Guest", reference: row.booking_reference, checkIn: row.check_in, checkOut: row.check_out,
+            roomName: room?.name || "Selected room category", rooms: row.room_quantity, adults: row.adults, children: row.children,
+            amount: Number(row.total_amount), dueNow: Number(row.amount_due_now ?? row.total_amount), paymentOption: row.payment_option,
+            currency: row.currency || "INR", deadline, paymentUrl: paymentUrl.toString(),
           })
         );
-
         emailSent = emailResult.sent;
-
-        console.info("AURELIA_APPROVAL_EMAIL_RESULT", {
-          reference: row.booking_reference,
-          recipient: guest.email,
-          result: emailResult,
-        });
-      } catch (mailError) {
-        console.error("AURELIA_APPROVAL_EMAIL_FAILED", {
-          reference: row.booking_reference,
-          error: mailError,
-        });
+      } else if (deliverable && row.status === "CONFIRMED") {
+        const emailResult = await sendGuestEmail(
+          guest!.email!,
+          "Your Aurelia reservation is confirmed",
+          stayConfirmedPayAtHotelEmail({
+            guestName: guest!.full_name || "Guest", reference: row.booking_reference, roomName: room?.name || "Room",
+            checkIn: row.check_in, checkOut: row.check_out, rooms: row.room_quantity, total: Number(row.total_amount),
+          })
+        );
+        emailSent = emailResult.sent;
       }
+    } catch (mailError) {
+      console.error("AURELIA_APPROVAL_EMAIL_FAILED", { reference: row.booking_reference, error: mailError });
     }
 
     // 6. Notify the hotel independently.
     try {
       await sendHotelWhatsAppAlert(
-        `Reservation ${row.booking_reference} approved. Guest must complete payment of ${money(Number(row.total_amount), row.currency || "INR")} within 24 hours.`
+        row.status === "CONFIRMED"
+          ? `Reservation ${row.booking_reference} approved and confirmed. ${money(Number(row.total_amount), row.currency || "INR")} payable at the hotel.`
+          : `Reservation ${row.booking_reference} approved. Guest must pay ${money(Number(row.amount_due_now ?? row.total_amount), row.currency || "INR")} within 24 hours.`
       );
     } catch (alertError) {
       console.error("AURELIA_APPROVAL_WHATSAPP_FAILED", alertError);
@@ -381,16 +351,14 @@ export async function POST(
       ...data,
       emailSent,
       paymentExpiresAt: row.payment_expires_at,
+      status: row.status,
     });
   } catch (error) {
     console.error("AURELIA_RESERVATION_APPROVAL_ERROR", error);
 
     return NextResponse.json(
       {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Approval failed.",
+        error: errorMessage(error, "Approval failed."),
       },
       { status: 400 }
     );

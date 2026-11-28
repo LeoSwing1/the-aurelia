@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { ThankYouDialog } from "@/components/thank-you-dialog";
+import { trackEvent } from "@/lib/analytics";
+import { PAYMENT_OPTION_LABEL, type Quote } from "@/lib/pms-format";
 
 type FormState = "idle" | "sending" | "success" | "error";
 type RoomOption = { code: string; name: string; base_rate: number | null; currency: string; max_adults?: number; max_children?: number };
@@ -35,9 +37,11 @@ export function BookingForm() {
   const [rooms, setRooms] = useState(1);
   const [showThanks, setShowThanks] = useState(false);
   const [transactionalConsent, setTransactionalConsent] = useState(false);
-  const [emailMarketingConsent, setEmailMarketingConsent] = useState(false);
-  const [whatsappMarketingConsent, setWhatsappMarketingConsent] = useState(false);
-  const [smsMarketingConsent, setSmsMarketingConsent] = useState(false);
+  // Booking engine: live price + guest-chosen payment option
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState("");
+  const [paymentOption, setPaymentOption] = useState<"FULL" | "ADVANCE" | "PAY_AT_HOTEL">("FULL");
   const today = dateToday();
 
   useEffect(() => {
@@ -68,24 +72,55 @@ export function BookingForm() {
   const selectedRoom = roomOptions.find((x) => x.code === roomType);
   const nights = useMemo(() => nightsBetween(checkIn, checkOut), [checkIn, checkOut]);
   const totalGuests = adults + children;
-  const estimatedTotal = selectedRoom?.base_rate != null && nights > 0 ? Number(selectedRoom.base_rate) * nights * rooms : null;
   const dateError = Boolean(checkIn && checkOut && checkOut <= checkIn);
+  const estimatedTotal = quote?.available && quote.total != null ? Number(quote.total) : null;
+  const options = quote?.payment_options;
+  const enabledOptions = (["FULL", "ADVANCE", "PAY_AT_HOTEL"] as const).filter((o) => !options || (o === "FULL" ? options.full : o === "ADVANCE" ? options.advance : options.pay_at_hotel));
+
+  // Fetch a live quote whenever the stay changes (debounced).
+  useEffect(() => {
+    if (!checkIn || !checkOut || checkOut <= checkIn) { setQuote(null); setQuoteError(""); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setQuoteLoading(true); setQuoteError("");
+      try {
+        const qs = new URLSearchParams({ roomType, checkIn, checkOut, adults: String(adults), children: String(children), rooms: String(rooms) });
+        const response = await fetch(`/api/quote?${qs}`, { signal: controller.signal, cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Price could not be calculated.");
+        setQuote(data);
+      } catch (err) {
+        if ((err as Error).name === "AbortError") return;
+        setQuote(null); setQuoteError(err instanceof Error ? err.message : "Price could not be calculated.");
+      } finally { setQuoteLoading(false); }
+    }, 350);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [roomType, checkIn, checkOut, adults, children, rooms]);
+
+  // Keep the chosen payment option valid for the hotel's settings.
+  useEffect(() => {
+    if (enabledOptions.length && !enabledOptions.includes(paymentOption)) setPaymentOption(enabledOptions[0]);
+  }, [enabledOptions, paymentOption]);
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (dateError || !nights) { setState("error"); setMessage("Please select a valid arrival and departure date. Departure must be after arrival."); return; }
+    if (quote && !quote.available) { setState("error"); setMessage(quote.message || `Only ${quote.available_quantity ?? 0} ${selectedRoom?.name || "category"} room(s) are available for those dates.`); return; }
     const formElement = e.currentTarget;
     setState("sending"); setMessage("");
     const form = new FormData(formElement);
     const summary = [
       `Stay summary: ${selectedRoom?.name || roomType}; ${nights} night(s); ${rooms} room(s); ${adults} adult(s); ${children} child(ren); ${totalGuests} guest(s) total.`,
-      estimatedTotal == null ? "Room estimate: to be quoted by hotel management (no published rate configured)." : `Indicative room amount: ${money(estimatedTotal, selectedRoom?.currency || "INR")} (${money(Number(selectedRoom?.base_rate), selectedRoom?.currency || "INR")} × ${nights} night(s) × ${rooms} room(s)); taxes/add-ons, if any, are subject to hotel confirmation.`,
+      estimatedTotal == null ? "Price: to be quoted by hotel management." : `Quoted total incl. GST: ${money(estimatedTotal, "INR")} (room ${money(Number(quote?.taxable || 0), "INR")} + GST ${money(Number(quote?.tax || 0), "INR")}); subject to hotel confirmation.`,
+      `Payment preference: ${PAYMENT_OPTION_LABEL[paymentOption]}.`,
       `Additional requests: ${String(form.get("message") || "None")}`,
     ].join("\n");
     const payload = {
       name: String(form.get("name") || ""), email: String(form.get("email") || ""), phone: String(form.get("phone") || ""),
-      roomType, checkIn, checkOut, adults, children, rooms, message: summary,
-      transactionalConsent, emailMarketingConsent, whatsappMarketingConsent, smsMarketingConsent,
+      roomType, checkIn, checkOut, adults, children, rooms, message: summary, paymentOption,
+      transactionalConsent,
+      // Promotional consent is not bundled into the terms checkbox; it needs a separate, explicit opt-in.
+      emailMarketingConsent: false, whatsappMarketingConsent: false, smsMarketingConsent: false,
     };
     try {
       const availability = await fetch(`/api/availability?roomType=${encodeURIComponent(payload.roomType)}&checkIn=${payload.checkIn}&checkOut=${payload.checkOut}&rooms=${payload.rooms}`);
@@ -95,6 +130,7 @@ export function BookingForm() {
       const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Unable to submit request.");
+      trackEvent("generate_lead", { lead_type: "room_reservation", room_type: String(payload.roomType), rooms: Number(payload.rooms) });
       setReference(result.reference || ""); setState("success"); setMessage(result.message || "Request received."); setShowThanks(true);
       formElement.reset(); setCheckIn(""); setCheckOut(""); setAdults(2); setChildren(0); setRooms(1);
     } catch (err) { setState("error"); setMessage(err instanceof Error ? err.message : "Something went wrong."); }
@@ -114,13 +150,8 @@ export function BookingForm() {
       <label className="full-field">ADDITIONAL REQUESTS<textarea name="message" rows={3} placeholder="Tell us about any preferences or additions you would like to request" /></label>
     </div>
     <section className="communication-consent full-field" aria-labelledby="communication-heading">
-      <div className="eyebrow" id="communication-heading">RESERVATION COMMUNICATIONS</div>
-      <p>We need your contact details to manage this request and send essential reservation updates. Choose separately whether you would also like promotional messages.</p>
-      <label className="consent-option"><input type="checkbox" checked={transactionalConsent} onChange={(e) => setTransactionalConsent(e.target.checked)} required /> <span><strong>Essential reservation communications (required)</strong><small>Allow The Aurelia to contact you by email, phone/SMS or WhatsApp about this enquiry, payment, changes and stay arrangements.</small></span></label>
-      <label className="consent-option"><input type="checkbox" checked={emailMarketingConsent} onChange={(e) => setEmailMarketingConsent(e.target.checked)} /> <span><strong>Email offers and promotions (optional)</strong><small>Occasional offers, packages, events and hotel news.</small></span></label>
-      <label className="consent-option"><input type="checkbox" checked={whatsappMarketingConsent} onChange={(e) => setWhatsappMarketingConsent(e.target.checked)} /> <span><strong>WhatsApp offers and promotions (optional)</strong><small>Promotional updates through WhatsApp. You can opt out at any time.</small></span></label>
-      <label className="consent-option"><input type="checkbox" checked={smsMarketingConsent} onChange={(e) => setSmsMarketingConsent(e.target.checked)} /> <span><strong>SMS offers and promotions (optional)</strong><small>Promotional text messages to your mobile number.</small></span></label>
-      <small>Marketing choices are optional and do not affect your reservation request. You can withdraw marketing consent at any time. See the hotel privacy notice for details.</small>
+      <div className="eyebrow" id="communication-heading">TERMS &amp; CONDITIONS</div>
+      <label className="consent-option"><input type="checkbox" name="acceptTerms" checked={transactionalConsent} onChange={(e) => setTransactionalConsent(e.target.checked)} required /> <span><strong>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms &amp; Conditions and Privacy Policy</a></strong><small>Including being contacted by email, phone/SMS or WhatsApp about this reservation request, payment and stay arrangements.</small></span></label>
     </section>
     <section className="stay-summary" aria-live="polite">
       <div className="stay-summary-heading"><span className="eyebrow">YOUR STAY AT A GLANCE</span><strong>{nights ? `${nights} night${nights === 1 ? "" : "s"}` : "Choose your dates"}</strong></div>
@@ -132,13 +163,22 @@ export function BookingForm() {
         <div><span>ARRIVAL</span><b>{checkIn || "Not selected"}</b></div>
         <div><span>DEPARTURE</span><b>{checkOut || "Not selected"}</b></div>
       </div>
-      <div className="stay-total"><span>{estimatedTotal == null ? "ROOM AMOUNT" : "INDICATIVE ROOM AMOUNT"}</span><strong>{estimatedTotal == null ? "To be quoted" : money(estimatedTotal, selectedRoom?.currency || "INR")}</strong></div>
-      <p>{estimatedTotal == null ? "The hotel has not published a rate for this category yet. The team will confirm the amount in its response." : "Estimate uses the current admin-configured base rate only. Taxes and any optional additions are not included."}</p>
+      {quote?.available && quote.nights && <div className="price-breakdown" aria-label="Price breakdown">
+        {quote.nights.length <= 7 ? quote.nights.map((n) => <div key={n.date}><span>{new Date(`${n.date}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}{n.rooms > 1 ? ` · ${n.rooms} rooms` : ""}</span><b>{money(Number(n.taxable), "INR")}</b></div>)
+          : <div><span>{quote.night_count} nights · {rooms} room(s)</span><b>{money(Number(quote.taxable), "INR")}</b></div>}
+        <div><span>GST</span><b>{money(Number(quote.tax), "INR")}</b></div>
+      </div>}
+      <div className="stay-total"><span>{quoteLoading ? "CHECKING PRICE…" : estimatedTotal == null ? "ROOM AMOUNT" : "TOTAL INCL. GST"}</span><strong>{estimatedTotal == null ? (quote && !quote.available ? "Not available" : "To be quoted") : money(estimatedTotal, "INR")}</strong></div>
+      <p>{quoteError ? quoteError : quote && !quote.available ? (quote.message || `Only ${quote.available_quantity ?? 0} room(s) left in this category for these dates. Try other dates or another category.`) : estimatedTotal == null ? "Choose your dates to see live availability and the price for your stay." : "Live price for your dates, including GST. The hotel confirms availability and the final amount before any payment."}</p>
+      {estimatedTotal != null && enabledOptions.length > 0 && <fieldset className="payment-choice" aria-label="How would you like to pay?">
+        <legend className="eyebrow">HOW WOULD YOU LIKE TO PAY?</legend>
+        {enabledOptions.map((o) => <label key={o} className="consent-option"><input type="radio" name="paymentOption" value={o} checked={paymentOption === o} onChange={() => setPaymentOption(o)} /> <span><strong>{o === "FULL" ? `Pay in full online · ${money(estimatedTotal, "INR")}` : o === "ADVANCE" ? `Pay ${options?.advance_percent ?? 30}% advance online · ${money(Number(options?.advance_amount || 0), "INR")}` : "Pay at the hotel"}</strong><small>{o === "FULL" ? "Secure online payment after the hotel approves your request." : o === "ADVANCE" ? `Secure your stay with an advance; the balance of ${money(estimatedTotal - Number(options?.advance_amount || 0), "INR")} is paid at the hotel.` : "No online payment. Settle your bill at check-in or check-out."}</small></span></label>)}
+      </fieldset>}
     </section>
     {dateError && <p className="form-note form-error" role="alert">Departure must be after arrival.</p>}
     <button className="dark-cta" type="submit" disabled={state === "sending" || dateError || !transactionalConsent}>{state === "sending" ? "SENDING…" : "SEND STAY ENQUIRY"} <span>↗</span></button>
     {message && state === "error" && <p className="form-note form-error" role="alert">{message}</p>}
-    {showThanks && <ThankYouDialog title="Thank you for your request." message="Your stay enquiry and stay summary have reached our team. This is not a confirmed booking; the hotel will review availability and confirm the quotation." reference={reference} onClose={() => setShowThanks(false)} />}
+    {showThanks && <ThankYouDialog title="Thank you for your request." message={`Your stay request has reached our team. This is not a confirmed booking yet: the hotel will review availability and confirm by email${paymentOption === "PAY_AT_HOTEL" ? "." : ", with a secure payment link."}`} reference={reference} onClose={() => setShowThanks(false)} />}
     <p className="form-note">Your enquiry includes the selected room category, dates, nights, occupancy and indicative room amount. A manager must approve the request before payment and confirmation.</p>
   </form>;
 }

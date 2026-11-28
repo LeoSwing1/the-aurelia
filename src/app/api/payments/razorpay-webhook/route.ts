@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Captured payment amount or currency is invalid." }, { status: 400 });
       }
 
-      const { data: reconciliation, error: paidError } = await db.rpc("mark_reservation_paid_v2", {
+      const { data: reconciliation, error: paidError } = await db.rpc("mark_reservation_paid_v3", {
         p_provider_order_id: payment.order_id,
         p_provider_payment_id: payment.id,
         p_amount: amount,
@@ -55,15 +55,18 @@ export async function POST(request: NextRequest) {
       const guest = Array.isArray(reservation?.guests) ? reservation?.guests[0] : reservation?.guests;
       if (guest?.email) {
         try {
+          const firstPayment = reconciliation?.was_status === "AWAITING_PAYMENT";
+          const balance = Math.max(0, Number(reconciliation?.total_amount || 0) - Number(reconciliation?.amount_paid || 0));
           await sendGuestEmail(
             guest.email,
-            "Your Aurelia reservation is confirmed",
+            firstPayment ? (balance > 0 ? "Your Aurelia reservation is confirmed (advance received)" : "Your Aurelia reservation is confirmed") : "Payment received for your Aurelia stay",
             paymentConfirmedEmail({
               guestName: guest.full_name || "Guest",
               reference: reservation?.booking_reference || tx.reservation_id,
               amount,
               currency,
               paymentId: payment.id,
+              balanceDue: balance,
             })
           );
         } catch (mailError) { console.error("Guest payment confirmation email failed", mailError); }
@@ -78,7 +81,8 @@ export async function POST(request: NextRequest) {
               ["Reservation", reservation?.booking_reference || tx.reservation_id],
               ["Amount", `${currency} ${amount.toLocaleString("en-IN")}`],
               ["Payment ID", payment.id],
-              ["Status", "Confirmed"],
+              ["Paid so far", `${currency} ${Number(reconciliation?.amount_paid || amount).toLocaleString("en-IN")} of ${Number(reconciliation?.total_amount || amount).toLocaleString("en-IN")}`],
+              ["Status", reconciliation?.payment_status === "PAID" ? "Confirmed, fully paid" : "Confirmed, balance due at hotel"],
             ],
           })
         );

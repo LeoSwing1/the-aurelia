@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { errorMessage } from "@/lib/pms-server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendHotelEmail, sendGuestEmail, escapeHtml } from "@/lib/notifications";
@@ -10,5 +11,5 @@ export async function POST(request:NextRequest){
   if(error) throw error;
   try{await sendHotelEmail("New website enquiry",`<p>${escapeHtml(p.name)} · ${escapeHtml(p.email)} · ${escapeHtml(p.phone)}</p><p>${escapeHtml(p.kind)}</p><p>${escapeHtml(p.message)}</p>`); await sendGuestEmail(p.email,"We received your message | The Aurelia",`<p>Dear ${escapeHtml(p.name)},</p><p>Thank you for contacting The Aurelia Hotel & Resort. Your message has been received by our team.</p>`)}catch(e){console.error(e)}
   return NextResponse.json({ok:true,id:data.id,message:"Your enquiry has been sent to the hotel team."},{status:201});
- }catch(e){const m=e instanceof Error?e.message:"Unable to submit";return NextResponse.json({error:m.includes("not configured")?"Online enquiries are not activated yet. Please contact the hotel.":m},{status:m.includes("not configured")?503:400})}
+ }catch(e){const m=errorMessage(e, "Unable to submit");return NextResponse.json({error:m.includes("not configured")?"Online enquiries are not activated yet. Please contact the hotel.":m},{status:m.includes("not configured")?503:400})}
 }

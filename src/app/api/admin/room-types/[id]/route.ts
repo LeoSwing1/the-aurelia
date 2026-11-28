@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { errorMessage } from "@/lib/pms-server";
 import { z } from "zod";
 import { requireStaffRole } from "@/lib/auth/require-role";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -29,7 +30,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     await db.from("audit_logs").insert({ action: "ROOM_CATEGORY_UPDATED", entity_type: "room_type", entity_id: id, details: parsed.data });
     return NextResponse.json({ roomType: data });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to update room category.";
+    const message = errorMessage(error, "Unable to update room category.");
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

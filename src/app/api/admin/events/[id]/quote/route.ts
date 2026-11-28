@@ -1,4 +1,5 @@
 import { NextRequest,NextResponse } from "next/server";
+import { errorMessage } from "@/lib/pms-server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { z } from "zod";
@@ -18,5 +19,5 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
   await db.from("event_enquiries").update({status:"QUOTATION_SENT",assigned_to:user.id}).eq("id",id);
   if(enquiry?.guest_email){try{await sendGuestEmail(enquiry.guest_email,"Your event quotation | The Aurelia",`<p>Dear ${escapeHtml(enquiry.guest_name)},</p><p>A quotation for your ${escapeHtml(enquiry.event_type)} enquiry has been prepared.</p><p>Quotation amount: <strong>INR ${Number(payload.amount).toLocaleString("en-IN")}</strong></p><p>Valid until: ${escapeHtml(payload.validUntil||"To be confirmed by the hotel")}</p><p>Please contact the hotel team to discuss and accept the quotation. Your event is not confirmed until availability and the agreed payment terms are completed.</p>`)}catch(mailError){console.error("Event quotation email failed",mailError)}}
   return NextResponse.json({ok:true,quotation:data},{status:201});
- }catch(e){return NextResponse.json({error:e instanceof Error?e.message:"Could not create quotation."},{status:400})}
+ }catch(e){return NextResponse.json({error:errorMessage(e, "Could not create quotation.")},{status:400})}
 }

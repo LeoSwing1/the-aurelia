@@ -1,14 +1,20 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { hasSupabase } from "@/lib/env";
 import { AdminLiveNotifications } from "@/components/admin-live-notifications";
+export const metadata: Metadata = { title: "Admin", robots: { index: false, follow: false, nocache: true, googleBot: { index: false, follow: false } } };
 const nav=[
  ["Overview","/admin",["SUPER_ADMIN","GENERAL_MANAGER","RECEPTION","FINANCE"]],
+ ["Front Desk","/admin/front-desk",["SUPER_ADMIN","GENERAL_MANAGER","RECEPTION"]],
  ["Reservations","/admin/reservations",["SUPER_ADMIN","GENERAL_MANAGER","RECEPTION","FINANCE"]],
  ["Rooms","/admin/rooms",["SUPER_ADMIN","GENERAL_MANAGER","RECEPTION","HOUSEKEEPING"]],
  ["Events & Enquiries","/admin/events",["SUPER_ADMIN","GENERAL_MANAGER","EVENT_MANAGER","FINANCE"]],
  ["Finance","/admin/finance",["SUPER_ADMIN","GENERAL_MANAGER","FINANCE"]],
+ ["Night Audit","/admin/night-audit",["SUPER_ADMIN","GENERAL_MANAGER","RECEPTION","FINANCE"]],
+ ["Reports","/admin/reports",["SUPER_ADMIN","GENERAL_MANAGER","FINANCE"]],
+ ["Rates & Taxes","/admin/rates",["SUPER_ADMIN","GENERAL_MANAGER"]],
  ["Housekeeping","/admin/housekeeping",["SUPER_ADMIN","GENERAL_MANAGER","HOUSEKEEPING","RECEPTION"]],
  ["Staff & Access","/admin/staff",["SUPER_ADMIN","GENERAL_MANAGER"]],
  ["Notifications","/admin/notifications",["SUPER_ADMIN","GENERAL_MANAGER","RECEPTION","EVENT_MANAGER","HOUSEKEEPING","FINANCE","RESTAURANT_STAFF"]],

@@ -15,6 +15,7 @@ export const reservationSchema = z.object({
   emailMarketingConsent: z.boolean().default(false),
   whatsappMarketingConsent: z.boolean().default(false),
   smsMarketingConsent: z.boolean().default(false),
+  paymentOption: z.enum(["FULL", "ADVANCE", "PAY_AT_HOTEL"]).default("FULL"),
 }).refine((v) => v.checkOut > v.checkIn, { path: ["checkOut"], message: "Departure must be after arrival." });
 
 export const eventSchema = z.object({

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { errorMessage } from "@/lib/pms-server";
 import { z } from "zod";
 import { requireStaffRole } from "@/lib/auth/require-role";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -22,6 +23,6 @@ export async function POST(request: NextRequest) {
     await db.from("audit_logs").insert({ actor_id: user.id, action: "PHYSICAL_ROOM_CREATED", entity_type: "room", entity_id: data.id, details: parsed.data });
     return NextResponse.json({ room: data }, { status: 201 });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to create room." }, { status: 403 });
+    return NextResponse.json({ error: errorMessage(error, "Unable to create room.") }, { status: 403 });
   }
 }

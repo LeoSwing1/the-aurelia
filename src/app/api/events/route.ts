@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { errorMessage } from "@/lib/pms-server";
 import { eventSchema } from "@/lib/validation";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendHotelEmail, sendHotelWhatsAppAlert, sendGuestEmail, escapeHtml } from "@/lib/notifications";
@@ -23,7 +24,7 @@ export async function POST(request: NextRequest) {
     catch (notificationError) { console.error("Event WhatsApp notification failed", notificationError); }
     return NextResponse.json({ ok: true, enquiryId: data.id, message: "Your event enquiry has been received. The events team will contact you." }, { status: 201 });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to submit event enquiry.";
+    const message = errorMessage(error, "Unable to submit event enquiry.");
     const status = message.includes("Supabase is not configured") ? 503 : 400;
     return NextResponse.json({ ok: false, error: status === 503 ? "Online enquiries are not activated yet. Please contact the hotel." : message }, { status });
   }

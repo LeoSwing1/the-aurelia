@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { reservationSchema } from "@/lib/validation";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { env } from "@/lib/env";
+import { errorMessage } from "@/lib/pms-server";
+import { PAYMENT_OPTION_LABEL, inr } from "@/lib/pms-format";
 import { reservationReceivedEmail, hotelNoticeEmail } from "@/lib/email-templates";
 
 import {
@@ -59,10 +61,25 @@ export async function POST(request: NextRequest) {
 
     const bookingReference = data.booking_reference;
 
-    // 4. Save consent preferences
+    // 4. Booking engine: server-side quote snapshot + the guest's payment preference
+    //    (falls back to an enabled option if the hotel has switched the chosen one off).
+    const { data: quote } = await db.rpc("quote_stay", {
+      p_room_type_code: payload.roomType, p_check_in: payload.checkIn, p_check_out: payload.checkOut,
+      p_adults: payload.adults, p_children: payload.children, p_rooms: payload.rooms,
+    });
+    const allowed = quote?.payment_options
+      ? (["FULL", "ADVANCE", "PAY_AT_HOTEL"] as const).filter((o) => (o === "FULL" ? quote.payment_options.full : o === "ADVANCE" ? quote.payment_options.advance : quote.payment_options.pay_at_hotel))
+      : (["FULL"] as const);
+    const paymentOption = (allowed as readonly string[]).includes(payload.paymentOption) ? payload.paymentOption : (allowed[0] || "FULL");
+    const quotedTotal = quote?.total != null ? Number(quote.total) : null;
+
+    // 5. Save consent preferences and booking-engine details
     const { error: consentError } = await db
       .from("reservations")
       .update({
+        payment_option: paymentOption,
+        quoted_total: quotedTotal,
+        quote_snapshot: quote ?? null,
         transactional_contact_consent:
           payload.transactionalConsent,
 
@@ -108,6 +125,8 @@ export async function POST(request: NextRequest) {
         ["Rooms", String(payload.rooms)],
         ["Adults", String(payload.adults)],
         ["Children", String(payload.children)],
+        ["Quoted total (incl. GST)", quotedTotal != null ? inr(quotedTotal) : "To be quoted"],
+        ["Payment preference", PAYMENT_OPTION_LABEL[paymentOption]],
         ["Special requests", payload.message || "None"],
         ["Status", "Pending approval"],
       ],
@@ -158,7 +177,7 @@ export async function POST(request: NextRequest) {
       if (!guestResult.sent) throw new Error(guestResult.reason);
       console.info("AURELIA_GUEST_EMAIL_RESULT", {
         reference: bookingReference,
-        recipient: payload.email,
+        recipient: payload.email.replace(/^(.{2}).*(@.*)$/, "$1***$2"), // no full guest email in logs
         provider: guestResult.provider,
         messageId: guestResult.messageId,
       });
@@ -259,10 +278,7 @@ export async function POST(request: NextRequest) {
       error
     );
 
-    const message =
-      error instanceof Error
-        ? error.message
-        : "Unable to submit reservation.";
+    const message = errorMessage(error, "Unable to submit reservation.");
 
     const status = message.includes(
       "Supabase is not configured"

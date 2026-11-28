@@ -1,5 +1,76 @@
 # Changelog
 
+## 2026-11-28 — Direct Booking Engine + Property Management System (PMS)
+**Migrations (run in this order, each on its own):** `202611280001_pms_payment_status.sql`, then `202611280002_pms_booking_engine.sql`.
+
+**Direct booking engine (website)**
+- Live quote on `/book`: availability and a night-by-night price from rate plans, plus GST by slab and the total. New public API: `GET /api/quote`.
+- The guest chooses how to pay:
+  - full payment online
+  - an advance online (default 30%) with the balance at the hotel
+  - pay at the hotel
+
+  The hotel decides which options are switched on.
+- The manager-approval flow is kept. Approval is now priced on the server; the browser no longer sends the total. Approval accepts a rate override, a pre-GST discount and add-ons with GST.
+  - Pay-at-hotel approvals are confirmed immediately and the guest gets a confirmation email.
+  - Advance approvals email a link for the advance amount; the balance can also be paid online later.
+- Razorpay reconciliation v3 handles full, advance and balance payments. It accepts only the exact amount due and posts every payment to the folio.
+
+**PMS (admin)**
+- **Front Desk**: 14-day tape chart (rooms × dates), rooms left per category, arrivals, departures and in-house guests, rooms still to assign, and walk-in, phone, email or manual OTA bookings.
+- **Reservation folio** (`/admin/reservations/[id]`):
+  - charges, desk payments (cash, card, UPI, bank), manager credits and refunds, and voids with a reason
+  - check-in and check-out
+  - extending or shortening a stay, assigning rooms and moving rooms
+  - guest registration: ID type and last 4 characters only, nationality, address, and company GSTIN
+- **Check-in** no longer requires full prepayment. **Check-out** posts all room nights, handles early departure, and is blocked while the folio balance is unpaid.
+- **GST invoices**: sequential per financial year (`AUR/2026-27/0001`), CGST/SGST split, SAC codes and amount in words. Print or save as PDF.
+- **Rates & Taxes**:
+  - rate plans by date range, weekday, priority and minimum nights
+  - extra adult and child pricing
+  - editable GST slabs, seeded with the slabs in force from 22 Sep 2025
+  - payment options, advance % and hotel invoice details
+- **Night audit**: posts each night's room charges and stores daily KPIs. It runs automatically at 23:50 IST via pg_cron and can be run manually. Re-running is safe.
+- **Reports**: occupancy, ADR, RevPAR, room and other revenue, GST, collections by method, booking sources, in-house guests and unpaid balances, plus a CSV export.
+
+**Fixes**
+- Staff now see the real reason when an action fails. Supabase errors are plain objects, so they previously showed "Status update failed". Only our own `RAISE` messages are surfaced; database internals stay hidden.
+- Rooms can be pre-assigned for future stays even when the room is occupied today. Overlap is still guarded by the exclusion constraint.
+
+## 2026-11-28 — Simpler booking consent, Terms page, email tagging
+- The booking form's four consent checkboxes are replaced by one required checkbox: "I agree to the Terms & Conditions and Privacy Policy". The link opens the new `/terms` page in a new tab, so the form is not lost.
+- Promotional (email, WhatsApp, SMS) consent is no longer collected on the booking form and is saved as `false`. Marketing messages need their own separate opt-in.
+- New `/terms` page covering reservation requests, the 24-hour payment hold, cancellations, the stay, communications and the privacy policy. It is linked in the footer and listed in the sitemap.
+- Brevo emails are tagged `aurelia-guest` or `aurelia-hotel`, so guest and hotel copies can be filtered in Brevo → Transactional → Logs.
+
+## 2026-11-21 — Stabilisation, performance and marketing pass
+**Fixes**
+- The deployed commit still had the every-minute cron in `vercel.json`, so Vercel Hobby deploys failed and the cron routes returned 404. `vercel.json` now has daily crons only; reminders run through Supabase pg_cron (migrations 202611180002 and 202611180003).
+- Removed the stale root `middleware.ts`. `src/middleware.ts` is the only middleware.
+- **Mobile layout:** the homepage intro headline and the room, venue, facility and experience grids pushed phone pages to 419–502px wide. Phones zoomed the page out and the layout jumped (CLS 0.14). Every public page now fits the screen exactly. Desktop and tablet are unchanged.
+- Payment links, canonical URLs, the sitemap and robots.txt no longer use `http://localhost:3000` when `NEXT_PUBLIC_SITE_URL` is unset or local on Vercel; they fall back to the Vercel production domain.
+- The `G-XXXXXXXXXX` placeholder GA ID no longer loads Google Analytics.
+- Admin Settings and Integrations now flag a free-mailbox `EMAIL_FROM` (Gmail etc.), a placeholder GA ID and a missing Google review link.
+- Guest email addresses are masked in server logs.
+- Security: overrode the nested PostCSS version (`npm audit`: 0 vulnerabilities). Added an HSTS header.
+
+**Performance (no visual change)**
+- Guestbook animations use framer-motion `LazyMotion` with `domAnimation`: homepage JS is 46.3 kB → 35.6 kB.
+- Inlined the stylesheet (`experimental.inlineCss`), which removes the render-blocking CSS request. Added `optimizePackageImports` for framer-motion and date-fns.
+- Below-the-fold homepage sections use `content-visibility:auto`.
+- The consent banner is server-rendered, so it no longer paints late as the page's LCP element. Returning visitors are hidden before paint.
+- The brand splash plays once per browser session instead of on every page load or refresh.
+- Local mobile Lighthouse on the homepage: performance 87 → 91–95, CLS 0, SEO 92 → 100 on all public pages.
+
+**SEO, accessibility, marketing**
+- Guestbook profile cards render as text, not as crawlable-anchor failures (`<a>` without `href`), until their URLs are set. Links use `rel="noopener noreferrer"`.
+- Consent banner is no longer an `<aside role="dialog">`. The logo link's accessible name now matches its visible text.
+- New consent-gated **Meta Pixel** (`NEXT_PUBLIC_META_PIXEL_ID`):
+  - PageView
+  - Lead on stay and event enquiries
+  - InitiateCheckout and AddPaymentInfo on payment
+- GBP Level 1 post-stay Google review requests are included (migration 202611180003).
+
 ## 2026-11-16 — Integrated development pass
 - Combined the latest public-site design with the hotel platform modules and Supabase migration.
 - Added staff authentication gate, role-based admin navigation and server-side page/API role checks.
