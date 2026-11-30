@@ -22,6 +22,8 @@ export const env = {
   twilioFromNumber: process.env.TWILIO_FROM_NUMBER,
   gaMeasurementId: process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID,
   googleSiteVerification: process.env.GOOGLE_SITE_VERIFICATION,
+  turnstileSiteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+  turnstileSecretKey: process.env.TURNSTILE_SECRET_KEY,
   googleReviewsUrl: process.env.NEXT_PUBLIC_GOOGLE_REVIEWS_URL || process.env.NEXT_PUBLIC_GOOGLE_REVIEW_URL,
 };
 export const hasSupabase = Boolean(env.supabaseUrl && env.supabaseKey && env.supabaseServiceKey);

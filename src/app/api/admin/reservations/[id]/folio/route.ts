@@ -7,7 +7,7 @@ const post = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("CHARGE"), category: z.enum(CATEGORIES), description: z.string().trim().min(2).max(160), quantity: z.number().positive().max(1000).default(1), unitAmount: z.number().positive().max(10000000), taxRate: z.number().min(0).max(28).default(0), serviceDate: z.iso.date().optional() }),
   z.object({ kind: z.literal("PAYMENT"), method: z.enum(["CASH", "CARD", "UPI", "BANK_TRANSFER", "OTHER"]), amount: z.number().positive().max(10000000), reference: z.string().max(120).optional() }),
   z.object({ kind: z.literal("ADJUSTMENT"), description: z.string().trim().min(2).max(160), amount: z.number().positive().max(10000000) }),
-  z.object({ kind: z.literal("REFUND"), method: z.enum(["CASH", "CARD", "UPI", "BANK_TRANSFER", "RAZORPAY", "OTHER"]), amount: z.number().positive().max(10000000), reference: z.string().max(120).optional() }),
+  z.object({ kind: z.literal("REFUND"), method: z.enum(["CASH", "CARD", "UPI", "BANK_TRANSFER", "OTHER"]), amount: z.number().positive().max(10000000), reference: z.string().max(120).optional() }),
 ]);
 const voidSchema = z.object({ entryId: z.uuid(), reason: z.string().trim().min(3).max(200) });
 

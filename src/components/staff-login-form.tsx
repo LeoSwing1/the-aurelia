@@ -29,7 +29,7 @@ export function StaffLoginForm() {
       }
       if (!data.user) throw new Error("Supabase did not return a signed-in user. Please try again.");
       // The server-side admin guard checks the staff profile and role after sign-in.
-      router.replace("/admin"); router.refresh();
+      router.replace("/admin/home"); router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign in failed. Check the email and password, then try again.");
     } finally { setBusy(false); }

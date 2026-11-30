@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { reservationSchema } from "@/lib/validation";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { env } from "@/lib/env";
+import { RATE, rateLimit, verifyTurnstile } from "@/lib/abuse";
 import { errorMessage } from "@/lib/pms-server";
 import { PAYMENT_OPTION_LABEL, inr } from "@/lib/pms-format";
 import { reservationReceivedEmail, hotelNoticeEmail } from "@/lib/email-templates";
@@ -19,10 +20,15 @@ export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
+    // 0. Abuse protection: per-IP rate limit + Cloudflare Turnstile (when keys are set)
+    const limited = await rateLimit(request, RATE.reservation);
+    if (limited) return limited;
+    const body = await request.json();
+    const blocked = await verifyTurnstile(request, body?.turnstileToken, "booking");
+    if (blocked) return blocked;
+
     // 1. Validate reservation request
-    const payload = reservationSchema.parse(
-      await request.json()
-    );
+    const payload = reservationSchema.parse(body);
 
     // 2. Create Supabase admin client
     const db = createAdminClient();

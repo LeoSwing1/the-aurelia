@@ -5,13 +5,13 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { env } from "@/lib/env";
 import { formatHotelDateTime } from "@/lib/time";
 import { fmtDate, inr, PAYMENT_OPTION_LABEL, SOURCE_LABEL } from "@/lib/pms-format";
-import { FolioPostForm, FolioVoidButton, RegistrationForm, StayActions } from "@/components/pms/pms-actions";
+import { FolioPostForm, FolioVoidButton, RazorpayRefundButton, RegistrationForm, StayActions } from "@/components/pms/pms-actions";
 import { ApproveReservation } from "@/components/approve-reservation";
 
 export const dynamic = "force-dynamic";
 type Rel<T> = T | T[] | null;
 const one = <T,>(v: Rel<T>): T | null => (Array.isArray(v) ? v[0] ?? null : v);
-type Entry = { id: string; entry_type: string; category: string; description: string; service_date: string; quantity: number; amount: number; tax_rate: number; tax_amount: number; total: number; payment_method: string | null; reference: string | null; invoice_id: string | null; created_at: string; voided_at: string | null; void_reason: string | null };
+type Entry = { id: string; entry_type: string; category: string; description: string; service_date: string; quantity: number; amount: number; tax_rate: number; tax_amount: number; total: number; payment_method: string | null; reference: string | null; provider_payment_id: string | null; invoice_id: string | null; created_at: string; voided_at: string | null; void_reason: string | null };
 
 export default async function ReservationFolio({ params }: { params: Promise<{ id: string }> }) {
   const { profile } = await requireStaffRole(["SUPER_ADMIN", "GENERAL_MANAGER", "RECEPTION", "FINANCE"]);
@@ -20,13 +20,17 @@ export default async function ReservationFolio({ params }: { params: Promise<{ i
   const db = createAdminClient();
   const { data: r } = await db.from("reservations").select("*,guests(full_name,email,phone),room_types(id,name,base_rate)").eq("id", id).maybeSingle();
   if (!r) notFound();
-  const [{ data: entries }, { data: assignments }, { data: typeRooms }, { data: invoices }, { data: history }] = await Promise.all([
+  const [{ data: entries }, { data: assignments }, { data: typeRooms }, { data: invoices }, { data: history }, { data: gatewayRefunds }] = await Promise.all([
     db.from("folio_entries").select("*").eq("reservation_id", id).order("service_date").order("created_at"),
     db.from("reservation_room_assignments").select("room_id,stay_period,released_at,rooms(room_number,status)").eq("reservation_id", id).is("released_at", null),
     db.from("rooms").select("id,room_number,status").eq("room_type_id", r.room_type_id).eq("active", true).order("room_number"),
     db.from("invoices").select("id,invoice_number,total_amount,status,issued_at").eq("reservation_id", id).order("issued_at", { ascending: false }),
     db.from("reservation_status_history").select("old_status,new_status,note,created_at").eq("reservation_id", id).order("created_at", { ascending: false }).limit(20),
+    db.from("payment_refunds").select("id,provider_payment_id,provider_refund_id,amount,status,reason,source,error,created_at").eq("reservation_id", id).order("created_at", { ascending: false }),
   ]);
+  type GatewayRefund = { id: string; provider_payment_id: string; provider_refund_id: string | null; amount: number; status: string; reason: string; source: string; error: string | null; created_at: string };
+  const refundRows = (gatewayRefunds || []) as GatewayRefund[];
+  const refundableFor = (paymentId: string, paid: number) => Math.max(0, Math.round((paid - refundRows.filter((x) => x.provider_payment_id === paymentId && x.status !== "FAILED").reduce((s, x) => s + Number(x.amount), 0)) * 100) / 100);
   const guest = one(r.guests) as { full_name: string; email: string; phone: string } | null;
   const type = one(r.room_types) as { id: string; name: string; base_rate: number | null } | null;
   const list = (entries || []) as Entry[];
@@ -84,10 +88,14 @@ export default async function ReservationFolio({ params }: { params: Promise<{ i
           <td><span className="pill">{e.entry_type === "CHARGE" ? e.category : e.entry_type === "PAYMENT" ? e.payment_method : e.entry_type}</span></td>
           <td className="num">{inr(e.amount)}</td><td className="num">{Number(e.tax_amount) ? `${inr(e.tax_amount)} (${Number(e.tax_rate)}%)` : "—"}</td>
           <td className="num">{debit ? inr(e.total) : ""}</td><td className="num">{!debit ? inr(e.total) : ""}</td>
-          <td>{canCredit && !e.voided_at && !e.invoice_id && e.payment_method !== "RAZORPAY" && <FolioVoidButton reservationId={r.id} entryId={e.id} />}{e.invoice_id && <small>invoiced</small>}</td>
+          <td>{canCredit && !e.voided_at && !e.invoice_id && e.payment_method !== "RAZORPAY" && <FolioVoidButton reservationId={r.id} entryId={e.id} />}{canCredit && !e.voided_at && e.entry_type === "PAYMENT" && e.payment_method === "RAZORPAY" && e.provider_payment_id && <RazorpayRefundButton reservationId={r.id} providerPaymentId={e.provider_payment_id} refundable={refundableFor(e.provider_payment_id, Number(e.total))} />}{e.invoice_id && <small>invoiced</small>}</td>
         </tr>; })}
         {!list.length && <tr><td colSpan={8}>No folio entries yet.</td></tr>}
       </tbody><tfoot><tr><td colSpan={5}><b>Balance</b></td><td className="num"><b>{inr(charges + refunds)}</b></td><td className="num"><b>{inr(payments + credits)}</b></td><td className={balance > 0.009 ? "pms-due" : ""}><b>{inr(balance)}</b></td></tr></tfoot></table></div>
+      {refundRows.length > 0 && <div className="pms-card"><h3>Razorpay refunds</h3><table className="table"><thead><tr><th>Requested</th><th>Refund</th><th className="num">Amount</th><th>Status</th><th>Reason</th></tr></thead><tbody>
+        {refundRows.map((x) => <tr key={x.id}><td>{formatHotelDateTime(x.created_at)}</td><td>{x.provider_refund_id || "awaiting Razorpay"}<small> · {x.provider_payment_id}</small></td><td className="num">{inr(x.amount)}</td>
+          <td><span className={`pill ${x.status === "PROCESSED" ? "ok" : x.status === "FAILED" ? "err" : "wait"}`}>{x.status}</span></td><td>{x.reason}{x.error && <small className="pms-void-reason"> · {x.error}</small>}</td></tr>)}
+      </tbody></table></div>}
       {["AWAITING_PAYMENT", "CONFIRMED", "CHECKED_IN", "CHECKED_OUT"].includes(r.status) && <FolioPostForm reservationId={r.id} canCredit={canCredit} balance={Math.max(balance, 0)} />}
     </section>
 

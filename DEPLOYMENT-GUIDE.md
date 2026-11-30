@@ -105,6 +105,8 @@ Set these in **Vercel → Project → Settings → Environment Variables**. Keep
 | `RAZORPAY_KEY_ID` | Server | Yes (payments) | Order creation; returned to checkout |
 | `RAZORPAY_KEY_SECRET` | **Server only** | Yes (payments) | Order creation |
 | `RAZORPAY_WEBHOOK_SECRET` | **Server only** | Yes (payments) | Webhook HMAC check |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Public | Before public launch | Cloudflare Turnstile widget (bot protection). Redeploy after setting |
+| `TURNSTILE_SECRET_KEY` | **Server only** | Before public launch | Turnstile token verification. Protection is off until both keys are set |
 | `WHATSAPP_PHONE_NUMBER_ID` | Server | No | Meta Cloud API sender |
 | `WHATSAPP_ACCESS_TOKEN` | **Server only** | No | Meta Cloud API |
 | `WHATSAPP_ALERT_TO` | Server | No | Hotel WhatsApp alert recipient |
@@ -240,7 +242,7 @@ Used only if `BREVO_API_KEY` is empty. If you keep it, verify the domain in Rese
 
 **Setup:**
 1. Dashboard → **Test mode** → API Keys. Put the key ID and secret in Vercel Preview.
-2. Webhooks → add `https://DOMAIN/api/payments/razorpay-webhook`. Events: `payment.captured`, `payment.failed`. Set a secret and use the same value for `RAZORPAY_WEBHOOK_SECRET`.
+2. Webhooks → add `https://DOMAIN/api/payments/razorpay-webhook`. Events: `payment.captured`, `payment.failed`, `refund.created`, `refund.processed`, `refund.failed`. Set a secret and use the same value for `RAZORPAY_WEBHOOK_SECRET`.
 3. Run the end-to-end test: request → approve → pay with a test card or UPI → webhook → confirmation email.
 4. After KYC and finance sign-off, repeat with **Live** keys and a live webhook in Production.
 
@@ -390,6 +392,37 @@ Used only if `BREVO_API_KEY` is empty. If you keep it, verify the domain in Rese
 
 ---
 
+### 3.14 Bot protection, rate limiting and Razorpay refunds (added 28 Nov 2026)
+**Migration:** `202611280003_abuse_protection_and_refunds.sql` (after `202611280002`). Creates `rate_limit_buckets` (+ hourly cleanup job `aurelia-rate-limit-cleanup`), `payment_refunds` and the refund functions.
+
+**Rate limiting (automatic once the migration runs).** Per IP, stored only as a SHA-256 hash:
+
+| Endpoint | Limit |
+|---|---|
+| `POST /api/reservations` | 5 per 10 min |
+| `POST /api/contact`, `POST /api/events` | 5 per 10 min |
+| `POST /api/reservation-status` | 15 per 10 min |
+| `POST /api/payments/create-order` | 10 per 10 min |
+| `GET /api/quote` | 90 per min |
+| `GET /api/availability` | 60 per min |
+
+Over the limit the API returns `429` with a friendly message. If the database cannot be reached the limiter lets requests through (logged as `AURELIA_RATE_LIMIT_UNAVAILABLE`).
+
+**Cloudflare Turnstile (free).**
+1. dash.cloudflare.com → Turnstile → Add widget. Hostname: the production domain (plus the `*.vercel.app` domain if you test there). Mode: **Managed**.
+2. Copy the site key to `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and the secret to `TURNSTILE_SECRET_KEY` in Vercel (Production), then **redeploy**.
+3. The widget is invisible: Cloudflare shows a checkbox only to suspicious visitors. Its script loads only after the visitor starts filling a form, so page speed is unchanged.
+4. Test: submit the booking form normally (works); `curl -X POST https://DOMAIN/api/reservations -d '{}'` must return `403`.
+If Cloudflare itself is unreachable, the server lets the request through (logged as `AURELIA_TURNSTILE_UNAVAILABLE`); rate limits and manager approval still apply.
+
+**Razorpay refunds from the folio.** Managers and Finance see **Refund** next to each Razorpay payment on the folio.
+- Full or partial; never more than is left on that payment; one refund at a time per payment.
+- Accepted by Razorpay → a REFUND line (method RAZORPAY) is posted, payment status recalculates. Razorpay rejects → nothing is posted.
+- `refund.processed` marks it complete; `refund.failed` reverses the folio line and emails the hotel.
+- Refunds made directly in the Razorpay dashboard are recorded on the folio automatically by the webhook (hotel is emailed).
+- Manual "Refund" postings no longer offer the RAZORPAY method (prevents double counting); use cash/UPI/bank for non-gateway refunds.
+- Razorpay needs enough balance in the account to process refunds; normal refunds reach the guest in 5–7 working days.
+
 ## 4. SEO metadata: what every page now emits
 
 | Page | Indexed | Title | Canonical | OG/Twitter image |
@@ -435,7 +468,8 @@ Used only if `BREVO_API_KEY` is empty. If you keep it, verify the domain in Rese
 10. **SEO:** verify Search Console and Bing, submit the sitemap, run the Rich Results Test on `/`, and inspect `/rooms`.
 11. **GA4:** set the ID, mark key events and test in DebugView.
 12. **Quality:** run `npm run check` locally and Lighthouse on production. Test on a real mobile device.
-13. **Security review:** check RLS with the policy tester, confirm no secrets in `NEXT_PUBLIC_*`, and add rate limiting / bot protection (e.g. Vercel Firewall or Cloudflare Turnstile) on `/api/reservations`, `/api/contact` and `/api/events`.
+13. **Security review:** check RLS with the policy tester and confirm no secrets in `NEXT_PUBLIC_*`. Apply `202611280003`, set both Turnstile keys and redeploy (section 3.14); `curl` a POST to `/api/reservations` without a token and expect `403`.
+14. **Refunds:** add the three `refund.*` events to the Razorpay webhook, then in test mode refund ₹1 of a test payment from the folio and confirm the REFUND line and `PROCESSED` status.
 
 ---
 

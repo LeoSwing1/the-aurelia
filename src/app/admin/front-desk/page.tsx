@@ -3,6 +3,7 @@ import { requireStaffRole } from "@/lib/auth/require-role";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { addDays, istToday } from "@/lib/pms-server";
 import { WalkInForm } from "@/components/pms/pms-actions";
+import { FrontDeskToday, deskHref, type DeskQuery } from "@/components/pms/front-desk-today";
 
 export const dynamic = "force-dynamic";
 const DAYS = 14;
@@ -22,11 +23,15 @@ function parseRange(r: string): [string, string] {
 }
 const dayIndex = (start: string, d: string) => Math.round((new Date(`${d}T00:00:00Z`).getTime() - new Date(`${start}T00:00:00Z`).getTime()) / 86400000);
 
-export default async function FrontDesk({ searchParams }: { searchParams: Promise<{ start?: string }> }) {
+export default async function FrontDesk({ searchParams }: { searchParams: Promise<{ start?: string; day?: string; month?: string; notice?: string }> }) {
   await requireStaffRole(["SUPER_ADMIN", "GENERAL_MANAGER", "RECEPTION"]);
   const today = istToday();
   const sp = await searchParams;
-  const start = /^\d{4}-\d{2}-\d{2}$/.test(sp.start || "") ? sp.start! : addDays(today, -1);
+  const isDate = (v?: string) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(v || "")) return false; const t = new Date(`${v}T00:00:00Z`); return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === v; };
+  const start = isDate(sp.start) ? sp.start! : addDays(today, -1);
+  const day = isDate(sp.day) ? sp.day! : today;
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month || "") ? sp.month! : day.slice(0, 7);
+  const query: DeskQuery = { day, month, start: isDate(sp.start) ? sp.start : undefined };
   const end = addDays(start, DAYS);
   const days = Array.from({ length: DAYS }, (_, i) => addDays(start, i));
   const db = createAdminClient();
@@ -55,7 +60,9 @@ export default async function FrontDesk({ searchParams }: { searchParams: Promis
 
   const cols = { gridTemplateColumns: `110px repeat(${DAYS}, minmax(54px, 1fr))` };
   return <>
-    <div className="admin-top"><div><div className="eyebrow">PROPERTY MANAGEMENT · FRONT DESK</div><h1>Front desk</h1><p className="admin-lead">Tape chart of every room for the next two weeks, today&apos;s movements and walk-in bookings.</p></div><span className="pill">{today}</span></div>
+    <div className="admin-top"><div><div className="eyebrow">PROPERTY MANAGEMENT · FRONT DESK</div><h1>Front desk</h1><p className="admin-lead">Clock and timings, date sheet, today&apos;s check-outs, check-ins, payments and schedule, the tape chart and walk-in bookings.</p></div><span className="pill">{today}</span></div>
+    {sp.notice === "forbidden" && <p className="pms-notice err">Your role cannot open that page, so you were brought to your start page.</p>}
+    <FrontDeskToday today={today} query={query} />
     <div className="metric-grid">
       <div className="metric"><span>Arrivals today</span><strong>{arrivals.length}</strong><small>Confirmed, not yet checked in</small></div>
       <div className="metric"><span>Departures today</span><strong>{departures.length}</strong><small>In-house, due out</small></div>
@@ -65,7 +72,7 @@ export default async function FrontDesk({ searchParams }: { searchParams: Promis
 
     <section className="panel">
       <div className="panel-heading"><div><h2>Tape chart</h2><p className="admin-lead">Click a booking to open its folio. Colours: blue = confirmed, green = in-house, grey = departed.</p></div>
-        <div className="pms-row"><Link className="pms-btn secondary" href={`/admin/front-desk?start=${addDays(start, -7)}`}>← 7 days</Link><Link className="pms-btn secondary" href="/admin/front-desk">Today</Link><Link className="pms-btn secondary" href={`/admin/front-desk?start=${addDays(start, 7)}`}>7 days →</Link></div></div>
+        <div className="pms-row"><Link className="pms-btn secondary" href={deskHref(query, { start: addDays(start, -7) })}>← 7 days</Link><Link className="pms-btn secondary" href={deskHref(query, { start: undefined })}>Today</Link><Link className="pms-btn secondary" href={deskHref(query, { start: addDays(start, 7) })}>7 days →</Link></div></div>
       <div className="tape-wrap"><div className="tape">
         <div className="tape-row" style={cols}><div className="tape-head tape-corner">Room</div>
         {days.map((d) => <div key={d} className={`tape-head${d === today ? " is-today" : ""}`}>{new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short" })}<b>{d.slice(8)}</b></div>)}</div>
@@ -95,12 +102,6 @@ export default async function FrontDesk({ searchParams }: { searchParams: Promis
       <section className="panel"><h2>Needs room assignment</h2>
         {unassigned.length ? <table className="table"><tbody>{unassigned.map((r) => <tr key={r.id}><td><Link className="admin-link" href={`/admin/reservations/${r.id}`}>{r.booking_reference}</Link><br /><small>{one(r.guests)?.full_name}</small></td><td>{one(r.room_types)?.name} × {r.room_quantity}<br /><small>{r.check_in} → {r.check_out}</small></td><td><span className="pill">{(assignedCount.get(r.id) || 0)}/{r.room_quantity} assigned</span></td></tr>)}</tbody></table>
           : <p className="admin-lead">Every confirmed stay has its rooms.</p>}
-        <h2 style={{ marginTop: 26 }}>Today</h2>
-        <table className="table"><tbody>
-          {arrivals.map((r) => <tr key={`a-${r.id}`}><td><span className="pill">ARRIVAL</span></td><td><Link className="admin-link" href={`/admin/reservations/${r.id}`}>{one(r.guests)?.full_name || r.booking_reference}</Link></td><td>{one(r.room_types)?.name} × {r.room_quantity}</td></tr>)}
-          {departures.map((r) => <tr key={`d-${r.id}`}><td><span className="pill">DEPARTURE</span></td><td><Link className="admin-link" href={`/admin/reservations/${r.id}`}>{one(r.guests)?.full_name || r.booking_reference}</Link></td><td>{one(r.room_types)?.name} × {r.room_quantity}</td></tr>)}
-          {!arrivals.length && !departures.length && <tr><td>No arrivals or departures left for today.</td></tr>}
-        </tbody></table>
       </section>
       <section className="panel"><h2>New front-desk booking</h2><p className="admin-lead">Walk-ins, phone and email bookings, and OTA reservations entered manually. Confirmed immediately; priced from rate plans and GST slabs.</p>
         <WalkInForm roomTypes={(types || []).map((t: { code: string; name: string }) => ({ code: t.code, name: t.name }))} today={today} />

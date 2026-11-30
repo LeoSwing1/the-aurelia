@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorMessage } from "@/lib/pms-server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { RATE, rateLimit } from "@/lib/abuse";
 
 const lookupSchema = z.object({
   reference: z.string().trim().min(6).max(32),
@@ -10,6 +11,8 @@ const lookupSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
+    const limited = await rateLimit(request, RATE.statusLookup);
+    if (limited) return limited;
     const input = lookupSchema.parse(await request.json());
     const db = createAdminClient();
     const { data, error } = await db

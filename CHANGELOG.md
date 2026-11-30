@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-11-30 — Front Desk first, with a "Today" panel
+- **Front Desk is the first item** in the admin menu, and Super Admin, General Manager and Reception land on it after signing in. Other roles land on their own section: Finance on Overview, Events on Events, Housekeeping on Housekeeping, Restaurant on Notifications (new `/admin/home`).
+- **Today panel** on the Front Desk:
+  - live IST clock with the hotel's check-out, check-in and night-audit times, and a countdown to each
+  - date sheet (month calendar) with dots for arrivals, departures and schedule/events; click any day to see that day
+  - check-outs (room, phone, folio balance, check-out button) and check-ins (room assigned or not, payment status, check-in button)
+  - payments received and refunded that day, split by method, plus balance still due at check-out
+  - schedule & appointments for the day: calendar items, event enquiries on that date and payment holds expiring that day, with "Add to schedule"
+- The current section is highlighted in the sidebar.
+- The analytics cookie banner no longer appears on admin or staff-login pages, and analytics never load there.
+- Fixed: a role without access to Overview could loop on the "forbidden" redirect; it now returns to that role's start page.
+- No database migration needed.
+
+## 2026-11-28 — Bot protection, rate limiting and Razorpay refunds
+**Migration:** `202611280003_abuse_protection_and_refunds.sql` (after `202611280002`).
+- **Rate limiting** on every public endpoint (bookings, enquiries, status lookup, payment links, quotes, availability), stored in Postgres so it works across Vercel instances. IPs are hashed. Returns `429` with a friendly message.
+- **Cloudflare Turnstile** on the booking, contact and event forms. Invisible unless Cloudflare needs a click; script loads only on form interaction. Off until `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set.
+- **Razorpay refunds from the folio** (managers and finance): full or partial, guarded against over-refunds and double submission, posted to the folio, kept in sync by `refund.created/processed/failed` webhooks. Dashboard refunds are recorded automatically.
+- Payment status becomes `REFUNDED` when everything paid has been returned.
+- Admin → Integrations lists Turnstile, rate limiting and Razorpay refunds.
+
 ## 2026-11-28 — Direct Booking Engine + Property Management System (PMS)
 **Migrations (run in this order, each on its own):** `202611280001_pms_payment_status.sql`, then `202611280002_pms_booking_engine.sql`.
 

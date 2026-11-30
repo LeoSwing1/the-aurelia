@@ -6,6 +6,6 @@ export async function requireStaffRole(allowed: string[]) {
   if (!user) redirect("/staff-login");
   const { data: profile } = await supabase.from("profiles").select("role,active,full_name").eq("id", user.id).single();
   if (!profile?.active) redirect("/staff-login?error=access");
-  if (!allowed.includes(profile.role)) redirect("/admin?error=forbidden");
+  if (!allowed.includes(profile.role)) redirect("/admin/home?error=forbidden");
   return { user, profile };
 }

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasSupabase } from "@/lib/env";
 import { errorMessage } from "@/lib/pms-server";
+import { RATE, rateLimit } from "@/lib/abuse";
 
 export const runtime = "nodejs";
 
@@ -18,6 +19,8 @@ const schema = z.object({
 /** Booking engine: live availability, nightly prices, GST and payment options for a stay. */
 export async function GET(request: NextRequest) {
   if (!hasSupabase) return NextResponse.json({ error: "Booking engine is not configured." }, { status: 503 });
+  const limited = await rateLimit(request, RATE.quote);
+  if (limited) return limited;
   const parsed = schema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
   if (!parsed.success) return NextResponse.json({ error: "Choose valid dates, guests and rooms." }, { status: 400 });
   const q = parsed.data;

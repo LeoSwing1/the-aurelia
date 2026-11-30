@@ -88,6 +88,44 @@ export async function POST(request: NextRequest) {
         );
       } catch (mailError) { console.error("Hotel payment alert email failed", mailError); }
     }
+  } else if (event.event === "refund.created" || event.event === "refund.processed" || event.event === "refund.failed") {
+    // Keeps folio refunds in step with Razorpay, including refunds made directly in the Razorpay dashboard.
+    const refund = event.payload?.refund?.entity;
+    if (refund?.id && refund?.payment_id) {
+      const db = createAdminClient();
+      const amount = Number(refund.amount) / 100;
+      if (!Number.isFinite(amount) || amount <= 0) return NextResponse.json({ error: "Refund amount is invalid." }, { status: 400 });
+      const status = event.event === "refund.failed" ? "failed" : event.event === "refund.processed" ? "processed" : String(refund.status || "pending");
+      const { data: sync, error: syncError } = await db.rpc("sync_razorpay_refund", {
+        p_provider_refund_id: refund.id, p_provider_payment_id: refund.payment_id, p_amount: amount, p_status: status,
+        p_notes_refund_id: typeof refund.notes?.aurelia_refund_id === "string" ? refund.notes.aurelia_refund_id : null, p_raw: event,
+      });
+      if (syncError) throw syncError;
+      if (sync?.result === "DUPLICATE") return NextResponse.json({ received: true, duplicate: true });
+      if (status === "failed" || sync?.result === "RECORDED") {
+        const { data: res } = sync?.reservation_id
+          ? await db.from("reservations").select("booking_reference").eq("id", sync.reservation_id).maybeSingle()
+          : { data: null };
+        try {
+          await sendHotelEmail(
+            status === "failed" ? "Aurelia refund FAILED at Razorpay" : "Aurelia refund recorded from Razorpay dashboard",
+            hotelNoticeEmail({
+              title: status === "failed" ? "Refund failed" : "Dashboard refund recorded on folio",
+              intro: status === "failed"
+                ? "Razorpay could not complete this refund. The folio refund line has been reversed; refund the guest another way or retry from the folio."
+                : "A refund was made directly in the Razorpay dashboard. It has been posted to the guest folio automatically.",
+              rows: [
+                ["Reservation", res?.booking_reference || String(sync?.reservation_id || "Unknown")],
+                ["Amount", `INR ${amount.toLocaleString("en-IN")}`],
+                ["Razorpay refund", refund.id],
+                ["Payment", refund.payment_id],
+              ],
+            })
+          );
+        } catch (mailError) { console.error("Refund alert email failed", mailError); }
+      }
+      return NextResponse.json({ received: true, result: sync?.result });
+    }
   } else if (event.event === "payment.failed") {
     const payment = event.payload?.payment?.entity;
     if (payment?.order_id) {

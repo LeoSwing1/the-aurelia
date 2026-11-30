@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorMessage } from "@/lib/pms-server";
 import { eventSchema } from "@/lib/validation";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { RATE, rateLimit, verifyTurnstile } from "@/lib/abuse";
 import { sendHotelEmail, sendHotelWhatsAppAlert, sendGuestEmail, escapeHtml } from "@/lib/notifications";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
-    const payload = eventSchema.parse(await request.json());
+    const limited = await rateLimit(request, RATE.enquiry);
+    if (limited) return limited;
+    const body = await request.json();
+    const blocked = await verifyTurnstile(request, body?.turnstileToken, "enquiry");
+    if (blocked) return blocked;
+    const payload = eventSchema.parse(body);
     const db = createAdminClient();
     const { data, error } = await db.from("event_enquiries").insert({
       guest_name: payload.name, guest_email: payload.email, guest_phone: payload.phone,

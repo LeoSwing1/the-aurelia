@@ -62,7 +62,7 @@ export function FolioPostForm({ reservationId, canCredit, balance }: { reservati
         <label>GST %<input name="taxRate" type="number" min="0" max="28" step="0.01" defaultValue="5" required /></label>
       </>}
       {(kind === "PAYMENT" || kind === "REFUND") && <>
-        <label>Method<select name="method" defaultValue="UPI">{["CASH", "CARD", "UPI", "BANK_TRANSFER", ...(kind === "REFUND" ? ["RAZORPAY"] : []), "OTHER"].map((m) => <option key={m} value={m}>{m.replace("_", " ")}</option>)}</select></label>
+        <label>Method<select name="method" defaultValue="UPI">{["CASH", "CARD", "UPI", "BANK_TRANSFER", "OTHER"].map((m) => <option key={m} value={m}>{m.replace("_", " ")}</option>)}</select></label>
         <label>Amount (₹)<input name="amount" type="number" min="0.01" step="0.01" required defaultValue={kind === "PAYMENT" && balance > 0 ? balance.toFixed(2) : undefined} /></label>
         <label className="wide">Reference<input name="reference" maxLength={120} placeholder="UPI ref / card slip / bank UTR" /></label>
       </>}
@@ -84,6 +84,24 @@ export function FolioVoidButton({ reservationId, entryId }: { reservationId: str
     await run(`/api/admin/reservations/${reservationId}/folio`, { entryId, reason }, "Entry voided.", "PATCH");
   }
   return <><button type="button" className="pms-link" disabled={busy} onClick={voidEntry}>Void</button>{notice && !notice.ok && <small className="pms-notice err">{notice.text}</small>}</>;
+}
+
+/** Refund a Razorpay payment back to the guest's card/UPI through the Razorpay Refund API. */
+export function RazorpayRefundButton({ reservationId, providerPaymentId, refundable }: { reservationId: string; providerPaymentId: string; refundable: number }) {
+  const { busy, notice, run } = useAction();
+  async function refund() {
+    const amountText = window.prompt(`Refund amount in ₹ (up to ${inr(refundable)} on this payment):`, refundable.toFixed(2));
+    if (!amountText) return;
+    const amount = Number(amountText);
+    if (!(amount > 0) || amount > refundable + 0.001) { window.alert(`Enter an amount between ₹0.01 and ${inr(refundable)}.`); return; }
+    const reason = window.prompt("Reason for the refund (kept in the audit trail and sent to Razorpay):");
+    if (!reason || reason.trim().length < 3) return;
+    if (!window.confirm(`Refund ${inr(amount)} to the guest through Razorpay? This sends real money back and cannot be undone.`)) return;
+    const data = await run(`/api/admin/reservations/${reservationId}/refund`, { providerPaymentId, amount: Math.round(amount * 100) / 100, reason: reason.trim() }, "Refund sent to Razorpay.");
+    if (data?.message) window.alert(data.message);
+  }
+  if (refundable <= 0) return <small>fully refunded</small>;
+  return <><button type="button" className="pms-link" disabled={busy} onClick={refund}>{busy ? "Refunding…" : "Refund"}</button>{notice && !notice.ok && <small className="pms-notice err">{notice.text}</small>}</>;
 }
 
 // ---------------------------------------------------------------------------

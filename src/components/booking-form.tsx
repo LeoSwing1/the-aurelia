@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ThankYouDialog } from "@/components/thank-you-dialog";
 import { trackEvent } from "@/lib/analytics";
+import { useTurnstile } from "@/components/turnstile";
 import { PAYMENT_OPTION_LABEL, type Quote } from "@/lib/pms-format";
 
 type FormState = "idle" | "sending" | "success" | "error";
@@ -43,6 +44,7 @@ export function BookingForm() {
   const [quoteError, setQuoteError] = useState("");
   const [paymentOption, setPaymentOption] = useState<"FULL" | "ADVANCE" | "PAY_AT_HOTEL">("FULL");
   const today = dateToday();
+  const turnstile = useTurnstile("booking");
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -127,7 +129,10 @@ export function BookingForm() {
       const availabilityResult = await availability.json();
       if (!availability.ok) throw new Error(availabilityResult.error || "Availability could not be checked.");
       if (!availabilityResult.available) throw new Error(`Only ${availabilityResult.available_quantity} ${selectedRoom?.name || "category"} room(s) are currently available for those dates.`);
-      const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const turnstileToken = await turnstile.getToken();
+      if (turnstile.enabled && !turnstileToken) throw new Error(turnstile.failureMessage());
+      const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, turnstileToken }) });
+      turnstile.reset();
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Unable to submit request.");
       trackEvent("generate_lead", { lead_type: "room_reservation", room_type: String(payload.roomType), rooms: Number(payload.rooms) });
@@ -176,6 +181,7 @@ export function BookingForm() {
       </fieldset>}
     </section>
     {dateError && <p className="form-note form-error" role="alert">Departure must be after arrival.</p>}
+    {turnstile.widget}
     <button className="dark-cta" type="submit" disabled={state === "sending" || dateError || !transactionalConsent}>{state === "sending" ? "SENDING…" : "SEND STAY ENQUIRY"} <span>↗</span></button>
     {message && state === "error" && <p className="form-note form-error" role="alert">{message}</p>}
     {showThanks && <ThankYouDialog title="Thank you for your request." message={`Your stay request has reached our team. This is not a confirmed booking yet: the hotel will review availability and confirm by email${paymentOption === "PAY_AT_HOTEL" ? "." : ", with a secure payment link."}`} reference={reference} onClose={() => setShowThanks(false)} />}

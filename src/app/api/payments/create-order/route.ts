@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorMessage } from "@/lib/pms-server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { env } from "@/lib/env";
+import { RATE, rateLimit } from "@/lib/abuse";
 import { z } from "zod";
 
 const schema = z.object({ bookingReference: z.string().min(6).max(40), email: z.email().max(254) });
 export async function POST(request: NextRequest) {
   try {
     if (!env.razorpayKeyId || !env.razorpayKeySecret) return NextResponse.json({ error: "Payment gateway is not configured." }, { status: 503 });
+    const limited = await rateLimit(request, RATE.paymentOrder);
+    if (limited) return limited;
     const { bookingReference, email } = schema.parse(await request.json());
     const db = createAdminClient();
     const { data: reservation, error } = await db.from("reservations")

@@ -39,3 +39,7 @@ Apply `202611180003_google_review_requests.sql` after `202611180002`. It creates
    - a pg_cron job, `aurelia-night-audit`, at 18:20 UTC (23:50 IST)
 3. Check: `select jobname, schedule from cron.job;` should list `aurelia-night-audit`.
 4. Open **Admin → Rates & Taxes**, fill in the legal name, GSTIN, address and state, and confirm the GST slabs with your CA.
+
+
+## 2026-11-28: Bot protection + Razorpay refunds
+Run `202611280003_abuse_protection_and_refunds.sql` after `202611280002`. Check `select jobname from cron.job;` lists `aurelia-rate-limit-cleanup`. Then add `refund.created`, `refund.processed` and `refund.failed` to the Razorpay webhook events.
